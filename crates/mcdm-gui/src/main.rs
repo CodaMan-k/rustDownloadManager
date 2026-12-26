@@ -7,8 +7,10 @@ mod tray;
 mod views;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::keyboard::{self, key::Named, Key, Modifiers};
@@ -81,6 +83,61 @@ pub struct SettingsDraft {
     pub tools: Option<ToolsStatus>,
     pub updating_ytdlp: bool,
     pub tool_message: Option<String>,
+}
+
+const SINGLE_INSTANCE_ADDR: &str = "127.0.0.1:48214";
+
+static WAKE_RX: std::sync::OnceLock<Mutex<mpsc::UnboundedReceiver<()>>> = std::sync::OnceLock::new();
+
+/// Atomically claims the single-instance loopback socket.
+/// If another instance is already running, asks it to focus/show its main window and returns `false`.
+fn acquire_single_instance(addr: &str) -> bool {
+    match TcpListener::bind(addr) {
+        Ok(listener) => {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let _ = WAKE_RX.set(Mutex::new(rx));
+            std::thread::spawn(move || {
+                for incoming in listener.incoming().flatten() {
+                    handle_wake_stream(incoming, &tx);
+                }
+            });
+            true
+        }
+        Err(_) => {
+            notify_existing_instance(addr);
+            false
+        }
+    }
+}
+
+fn handle_wake_stream(mut stream: TcpStream, tx: &mpsc::UnboundedSender<()>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let mut buf = [0u8; 32];
+    if let Ok(n) = stream.read(&mut buf) {
+        if buf[..n].starts_with(b"SHOW") {
+            let _ = tx.send(());
+            let _ = stream.write_all(b"OK\n");
+            let _ = stream.flush();
+        }
+    }
+}
+
+fn notify_existing_instance(addr: &str) -> bool {
+    let Ok(sock_addr) = addr.parse() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&sock_addr, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream.write_all(b"SHOW\n").is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    let mut resp = [0u8; 16];
+    matches!(stream.read(&mut resp), Ok(n) if resp[..n].starts_with(b"OK"))
 }
 
 pub struct App {
@@ -375,7 +432,7 @@ impl App {
 
     fn ensure_main_window(&mut self) -> Task<Message> {
         if let Some(id) = self.main_window {
-            window::gain_focus(id)
+            Task::batch([window::minimize(id, false), window::gain_focus(id)])
         } else {
             let (id, task) = window::open(main_window_settings());
             self.main_window = Some(id);
@@ -444,6 +501,19 @@ impl App {
                         };
                         tasks.push(self.ensure_main_window());
                     }
+                }
+
+                // Second launch from Start Menu / shortcut wakes the existing instance.
+                let mut should_show = false;
+                if let Some(rx_mutex) = WAKE_RX.get() {
+                    if let Ok(mut rx) = rx_mutex.try_lock() {
+                        while rx.try_recv().is_ok() {
+                            should_show = true;
+                        }
+                    }
+                }
+                if should_show {
+                    tasks.push(self.ensure_main_window());
                 }
 
                 let mut tray_actions = Vec::new();
@@ -1051,6 +1121,11 @@ impl App {
 }
 
 fn main() -> iced::Result {
+    // Allow launching with `--background` or normal Start Menu launch; either way,
+    // if an instance already runs, bring it to front and exit cleanly.
+    if !acquire_single_instance(SINGLE_INSTANCE_ADDR) {
+        return Ok(());
+    }
     iced::daemon(App::boot, App::update, App::view)
         .title(App::title)
         .theme(App::theme)
@@ -1264,5 +1339,19 @@ mod tests {
         let _ = app.update(Message::ClipboardIgnore);
         assert!(matches!(app.modal, Modal::None));
         assert!(!app.settings.watch_clipboard);
+    }
+
+    #[test]
+    fn single_instance_wake_protocol_works() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                handle_wake_stream(stream, &tx);
+            }
+        });
+        assert!(notify_existing_instance(&addr));
+        assert!(rx.try_recv().is_ok());
     }
 }
