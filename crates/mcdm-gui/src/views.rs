@@ -466,6 +466,11 @@ pub fn detail_view<'a>(app: &'a App, win: iced::window::Id, item_id: uuid::Uuid)
             .into();
     };
 
+    // Pending confirmation view (FDM / MC Download Manager style)
+    if item.state == DownloadState::Queued && item.received_bytes == 0 {
+        return confirm_download_view(app, win, item, p, d);
+    }
+
     let st_color = state_color(item.state, p);
     let header = column![
         row![
@@ -678,6 +683,148 @@ pub fn detail_view<'a>(app: &'a App, win: iced::window::Id, item_id: uuid::Uuid)
         .into()
 }
 
+fn confirm_download_view<'a>(
+    app: &'a App,
+    win: iced::window::Id,
+    item: &'a DownloadItemView,
+    p: Palette,
+    d: &'static Dict,
+) -> Element<'a, Message> {
+    let id = item.id;
+    let draft = app.confirm_drafts.get(&id);
+    let file_name = draft
+        .map(|dr| dr.file_name.as_str())
+        .unwrap_or(item.file_name.as_str());
+    let fallback_dir = item.directory.to_string_lossy().to_string();
+    let dir_val = draft
+        .map(|dr| dr.directory.as_str())
+        .unwrap_or(fallback_dir.as_str());
+    let segments = draft
+        .map(|dr| dr.segments)
+        .unwrap_or(if item.requested_segments > 0 {
+            item.requested_segments
+        } else {
+            app.settings.default_segments
+        });
+    let dont_ask = draft.map(|dr| dr.dont_ask_again).unwrap_or(false);
+
+    let kind_badge_text = if item.kind == DownloadKind::Video {
+        d.kind_video
+    } else {
+        d.kind_file
+    };
+    let kind_color = if item.kind == DownloadKind::Video {
+        p.warn
+    } else {
+        p.accent
+    };
+
+    let mut form = Column::new()
+        .spacing(10)
+        .push(
+            row![
+                text(d.confirm_title).size(16).color(p.text),
+                container(text(kind_badge_text).size(10.5))
+                    .padding(Padding::from([2, 8]))
+                    .style(move |_| badge_style(kind_color)),
+                if let Some(browser) = &item.source_browser {
+                    container(text(browser).size(10.5))
+                        .padding(Padding::from([2, 8]))
+                        .style(move |_| badge_style(p.muted))
+                } else {
+                    container(text("")).padding(0)
+                },
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .push(
+            container(text(truncate(&item.url, 76)).size(11.5).color(p.muted))
+                .padding(8)
+                .width(Length::Fill)
+                .style(move |_| card_style(p)),
+        );
+
+    if item.kind == DownloadKind::File {
+        form = form
+            .push(text(d.col_name).size(11.5).color(p.muted))
+            .push(
+                text_input("", file_name)
+                    .on_input(move |s| Message::ConfirmFileNameChanged(id, s))
+                    .padding(8),
+            );
+    } else {
+        form = form
+            .push(text(d.col_name).size(11.5).color(p.muted))
+            .push(text(truncate(&item.file_name, 64)).size(12.5).color(p.text));
+    }
+
+    form = form.push(text(d.save_to).size(11.5).color(p.muted)).push(
+        row![
+            text_input("", dir_val)
+                .on_input(move |s| Message::ConfirmDirChanged(id, s))
+                .padding(8)
+                .width(Length::Fill),
+            button(text(d.browse).size(12))
+                .style(ghost_btn_style(p))
+                .padding(Padding::from([7, 12]))
+                .on_press(Message::ConfirmBrowseDir(id)),
+        ]
+        .spacing(8),
+    );
+
+    if item.kind == DownloadKind::File {
+        form = form.push(
+            row![
+                text(format!("{}: {}", d.connections, segments))
+                    .size(12)
+                    .color(p.text),
+                slider(1..=16, segments, move |n| Message::ConfirmSegmentsChanged(id, n))
+                    .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    form = form.push(space().height(Length::Fill)).push(
+        checkbox(dont_ask)
+            .label(d.dont_ask_again)
+            .on_toggle(move |on| Message::ConfirmDontAskToggled(id, on))
+            .size(15)
+            .text_size(11.5),
+    );
+
+    let footer = row![
+        button(text(d.cancel).size(12))
+            .style(danger_btn_style(p))
+            .padding(Padding::from([7, 14]))
+            .on_press(Message::ConfirmCancel(id, win)),
+        space().width(Length::Fill),
+        button(text(d.download_later).size(12))
+            .style(ghost_btn_style(p))
+            .padding(Padding::from([7, 14]))
+            .on_press(Message::ConfirmLater(id, win)),
+        button(text(d.start_download).size(12))
+            .style(primary_btn_style(p))
+            .padding(Padding::from([7, 16]))
+            .on_press(Message::ConfirmStart(id, win)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    container(form.push(footer))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(18)
+        .style(move |_| container::Style {
+            background: Some(p.bg.into()),
+            text_color: Some(p.text),
+            ..Default::default()
+        })
+        .into()
+}
+
 fn add_modal<'a>(draft: &'a AddDraft, p: Palette, d: &'static Dict) -> Element<'a, Message> {
     let kind_toggle = row![
         button(text(d.kind_file).size(12))
@@ -821,6 +968,7 @@ fn settings_modal<'a>(draft: &'a SettingsDraft, p: Palette, d: &'static Dict) ->
                 .spacing(10)
                 .align_y(Alignment::Center),
                 checkbox(draft.settings.organize_by_category).label(d.organize_by_category).on_toggle(Message::SettingsOrganizeToggled).size(15).text_size(12),
+                checkbox(draft.settings.ask_before_download).label(d.ask_before_download).on_toggle(Message::SettingsAskBeforeToggled).size(15).text_size(12),
                 checkbox(draft.settings.auto_start).label(d.auto_start).on_toggle(Message::SettingsAutoStartToggled).size(15).text_size(12),
                 checkbox(draft.settings.show_detail_on_start).label(d.show_detail_on_start).on_toggle(Message::SettingsDetailOnStartToggled).size(15).text_size(12),
                 checkbox(draft.settings.watch_clipboard).label(d.watch_clipboard).on_toggle(Message::SettingsWatchClipboardToggled).size(15).text_size(12),

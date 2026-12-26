@@ -315,6 +315,16 @@ impl DownloadStore {
     }
 
     pub fn add(self: &Arc<Self>, req: NewDownloadRequest) -> DownloadItemView {
+        let settings = self.settings();
+        let start_now = settings.auto_start && !settings.ask_before_download;
+        self.add_with_start(req, start_now)
+    }
+
+    pub fn add_with_start(
+        self: &Arc<Self>,
+        req: NewDownloadRequest,
+        start_now: bool,
+    ) -> DownloadItemView {
         let id = Uuid::new_v4();
         let mut headers = req.extra_headers;
         if let Some(r) = req.referer.as_deref() {
@@ -385,10 +395,53 @@ impl DownloadStore {
         let _ = self.events.send(StoreEvent::DownloadAdded(view.clone()));
         self.emit_snapshot();
 
-        if settings.auto_start {
+        if start_now {
             self.schedule_next();
         }
         view
+    }
+
+    /// Update options of a pending download (`Queued` with 0 bytes received) and start it immediately.
+    pub fn start_pending(
+        self: &Arc<Self>,
+        id: Uuid,
+        file_name: Option<String>,
+        directory: Option<PathBuf>,
+        segments: Option<u8>,
+    ) {
+        let changed = {
+            let mut st = self.inner.write().unwrap();
+            let mut found = false;
+            if let Some(item) = st.items.iter_mut().find(|i| i.id == id) {
+                if item.state == DownloadState::Queued && item.received_bytes == 0 {
+                    if let Some(name) = file_name {
+                        let clean = sanitize_file_name(&name);
+                        if !clean.is_empty() && clean != "download" {
+                            item.file_name = clean;
+                        }
+                    }
+                    if let Some(dir) = directory {
+                        if !dir.as_os_str().is_empty() {
+                            item.directory = dir;
+                        }
+                    }
+                    if let Some(seg) = segments {
+                        item.requested_segments = seg.clamp(1, 16);
+                    }
+                    item.error_message = None;
+                    found = true;
+                }
+            }
+            if found {
+                st.dirty = true;
+            }
+            found
+        };
+        if changed {
+            self.save_now();
+            self.emit_snapshot();
+            self.schedule_next();
+        }
     }
 
     pub fn pause(&self, id: Uuid) {

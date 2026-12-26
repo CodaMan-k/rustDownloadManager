@@ -170,6 +170,11 @@ pub struct Dict {
     pub stop_watching: &'static str,
     pub dark_mode: &'static str,
     pub light_mode: &'static str,
+    pub ask_before_download: &'static str,
+    pub confirm_title: &'static str,
+    pub start_download: &'static str,
+    pub download_later: &'static str,
+    pub dont_ask_again: &'static str,
 }
 
 pub const EN: Dict = Dict {
@@ -284,6 +289,11 @@ pub const EN: Dict = Dict {
     stop_watching: "Stop watching clipboard",
     dark_mode: "Dark",
     light_mode: "Light",
+    ask_before_download: "Ask before starting downloads (show confirmation dialog)",
+    confirm_title: "Confirm Download",
+    start_download: "Start Download",
+    download_later: "Download Later",
+    dont_ask_again: "Don't ask before downloading",
 };
 
 pub const TR: Dict = Dict {
@@ -398,6 +408,11 @@ pub const TR: Dict = Dict {
     stop_watching: "Panoyu izlemeyi durdur",
     dark_mode: "Koyu",
     light_mode: "Acik",
+    ask_before_download: "Indirmeye baslamadan once sor (onay penceresi goster)",
+    confirm_title: "Indirmeyi Onayla",
+    start_download: "Indirmeyi Baslat",
+    download_later: "Sonra Indir",
+    dont_ask_again: "Indirmeden once tekrar sorma",
 };
 
 pub fn dict(lang: Lang) -> &'static Dict {

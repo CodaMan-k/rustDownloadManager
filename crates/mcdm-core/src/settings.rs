@@ -21,6 +21,8 @@ pub struct AppSettings {
     pub video_max_height: i32,
     pub video_format: String,
     pub auto_start: bool,
+    #[serde(default = "default_true")]
+    pub ask_before_download: bool,
     pub notify_on_complete: bool,
     pub show_detail_on_start: bool,
     pub auto_close_detail: bool,
@@ -48,6 +50,7 @@ impl Default for AppSettings {
             video_max_height: 1080,
             video_format: String::new(),
             auto_start: true,
+            ask_before_download: true,
             notify_on_complete: true,
             show_detail_on_start: true,
             auto_close_detail: false,
@@ -62,6 +65,10 @@ impl Default for AppSettings {
             language: "system".to_string(),
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub fn default_download_dir() -> PathBuf {

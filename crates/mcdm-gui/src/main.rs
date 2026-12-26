@@ -140,6 +140,14 @@ fn notify_existing_instance(addr: &str) -> bool {
     matches!(stream.read(&mut resp), Ok(n) if resp[..n].starts_with(b"OK"))
 }
 
+#[derive(Debug, Clone)]
+pub struct ConfirmDraft {
+    pub file_name: String,
+    pub directory: String,
+    pub segments: u8,
+    pub dont_ask_again: bool,
+}
+
 pub struct App {
     pub store: Arc<DownloadStore>,
     pub bridge: Option<BridgeHandle>,
@@ -155,6 +163,7 @@ pub struct App {
     pub wizard_status: Option<String>,
     pub main_window: Option<window::Id>,
     pub detail_windows: BTreeMap<window::Id, Uuid>,
+    pub confirm_drafts: BTreeMap<Uuid, ConfirmDraft>,
     pub show_log_map: BTreeMap<Uuid, bool>,
     pub tray: Option<TrayHandle>,
     pub clip_rx: mpsc::UnboundedReceiver<Vec<String>>,
@@ -185,6 +194,16 @@ pub enum Message {
     ToggleLog(Uuid),
     ToggleAutoClose(bool),
 
+    // Pre-download confirmation (FDM / MC Download Manager style)
+    ConfirmFileNameChanged(Uuid, String),
+    ConfirmDirChanged(Uuid, String),
+    ConfirmBrowseDir(Uuid),
+    ConfirmSegmentsChanged(Uuid, u8),
+    ConfirmDontAskToggled(Uuid, bool),
+    ConfirmStart(Uuid, window::Id),
+    ConfirmLater(Uuid, window::Id),
+    ConfirmCancel(Uuid, window::Id),
+
     // Modals
     OpenAddModal,
     CloseModal,
@@ -205,6 +224,7 @@ pub enum Message {
     SettingsLanguageChanged(String),
     SettingsOrganizeToggled(bool),
     SettingsAutoStartToggled(bool),
+    SettingsAskBeforeToggled(bool),
     SettingsDetailOnStartToggled(bool),
     SettingsWatchClipboardToggled(bool),
     SettingsCloseToTrayToggled(bool),
@@ -395,6 +415,7 @@ impl App {
             wizard_status: None,
             main_window,
             detail_windows: BTreeMap::new(),
+            confirm_drafts: BTreeMap::new(),
             show_log_map: BTreeMap::new(),
             tray,
             clip_rx,
@@ -406,6 +427,9 @@ impl App {
     fn title(&self, win: window::Id) -> String {
         if let Some(item_id) = self.detail_windows.get(&win) {
             if let Some(item) = self.snapshot.items.iter().find(|i| i.id == *item_id) {
+                if item.state == mcdm_core::models::DownloadState::Queued && item.received_bytes == 0 {
+                    return format!("Confirm Download - {} - rustDownloadManager", item.file_name);
+                }
                 return format!("{} - rustDownloadManager", item.file_name);
             }
             return "Download - rustDownloadManager".to_string();
@@ -440,9 +464,32 @@ impl App {
         }
     }
 
+    fn ensure_confirm_draft(&mut self, item_id: Uuid) {
+        if self.confirm_drafts.contains_key(&item_id) {
+            return;
+        }
+        if let Some(item) = self.snapshot.items.iter().find(|i| i.id == item_id) {
+            let seg = if item.requested_segments > 0 {
+                item.requested_segments
+            } else {
+                self.settings.default_segments
+            };
+            self.confirm_drafts.insert(
+                item_id,
+                ConfirmDraft {
+                    file_name: item.file_name.clone(),
+                    directory: item.directory.to_string_lossy().to_string(),
+                    segments: seg,
+                    dont_ask_again: false,
+                },
+            );
+        }
+    }
+
     fn open_detail_window(&mut self, item_id: Uuid) -> Task<Message> {
+        self.ensure_confirm_draft(item_id);
         if let Some((&win_id, _)) = self.detail_windows.iter().find(|(_, id)| **id == item_id) {
-            return window::gain_focus(win_id);
+            return Task::batch([window::minimize(win_id, false), window::gain_focus(win_id)]);
         }
         let (win_id, task) = window::open(detail_window_settings());
         self.detail_windows.insert(win_id, item_id);
@@ -473,7 +520,12 @@ impl App {
                             }
                         }
                         StoreEvent::DownloadAdded(item) => {
-                            if self.settings.show_detail_on_start {
+                            let is_pending = item.state == mcdm_core::models::DownloadState::Queued
+                                && item.received_bytes == 0;
+                            if (self.settings.ask_before_download && is_pending)
+                                || self.settings.show_detail_on_start
+                            {
+                                self.snapshot = self.store.snapshot();
                                 tasks.push(self.open_detail_window(item.id));
                             }
                         }
@@ -667,6 +719,93 @@ impl App {
                 Task::none()
             }
 
+            // Pre-download confirmation (FDM / MC Download Manager style)
+            Message::ConfirmFileNameChanged(id, s) => {
+                self.ensure_confirm_draft(id);
+                if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    draft.file_name = s;
+                }
+                Task::none()
+            }
+            Message::ConfirmDirChanged(id, s) => {
+                self.ensure_confirm_draft(id);
+                if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    draft.directory = s;
+                }
+                Task::none()
+            }
+            Message::ConfirmBrowseDir(id) => {
+                self.ensure_confirm_draft(id);
+                if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    if let Some(dir) = rfd::FileDialog::new()
+                        .set_directory(&draft.directory)
+                        .pick_folder()
+                    {
+                        draft.directory = dir.to_string_lossy().to_string();
+                    }
+                }
+                Task::none()
+            }
+            Message::ConfirmSegmentsChanged(id, seg) => {
+                self.ensure_confirm_draft(id);
+                if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    draft.segments = seg.clamp(1, 16);
+                }
+                Task::none()
+            }
+            Message::ConfirmDontAskToggled(id, on) => {
+                self.ensure_confirm_draft(id);
+                if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    draft.dont_ask_again = on;
+                }
+                Task::none()
+            }
+            Message::ConfirmStart(id, _win_id) => {
+                let draft = self.confirm_drafts.remove(&id);
+                if let Some(d) = &draft {
+                    if d.dont_ask_again {
+                        let mut next = self.settings.clone();
+                        next.ask_before_download = false;
+                        self.settings = self.store.update_settings(next);
+                    }
+                }
+                let (file_name, dir, seg) = match draft {
+                    Some(d) => (
+                        Some(d.file_name),
+                        Some(PathBuf::from(d.directory)),
+                        Some(d.segments),
+                    ),
+                    None => (None, None, None),
+                };
+                self.store.start_pending(id, file_name, dir, seg);
+                self.snapshot = self.store.snapshot();
+                Task::none()
+            }
+            Message::ConfirmLater(id, win_id) => {
+                if let Some(d) = self.confirm_drafts.remove(&id) {
+                    if d.dont_ask_again {
+                        let mut next = self.settings.clone();
+                        next.ask_before_download = false;
+                        self.settings = self.store.update_settings(next);
+                    }
+                }
+                self.detail_windows.remove(&win_id);
+                window::close(win_id)
+            }
+            Message::ConfirmCancel(id, win_id) => {
+                if let Some(d) = self.confirm_drafts.remove(&id) {
+                    if d.dont_ask_again {
+                        let mut next = self.settings.clone();
+                        next.ask_before_download = false;
+                        self.settings = self.store.update_settings(next);
+                    }
+                }
+                self.store.remove(id, false);
+                self.snapshot = self.store.snapshot();
+                self.detail_windows.remove(&win_id);
+                window::close(win_id)
+            }
+
             // Add Download modal
             Message::OpenAddModal => {
                 self.open_add_modal();
@@ -746,23 +885,26 @@ impl App {
                     Some(PathBuf::from(draft.directory.trim()))
                 };
                 for url in urls {
-                    self.store.add(NewDownloadRequest {
-                        url,
-                        file_name: file_name.clone(),
-                        directory: dir.clone(),
-                        referer: None,
-                        user_agent: None,
-                        cookie_header: None,
-                        cookies: None,
-                        extra_headers: Default::default(),
-                        kind: draft.kind,
-                        segments: if draft.kind == DownloadKind::File {
-                            Some(draft.segments)
-                        } else {
-                            None
+                    self.store.add_with_start(
+                        NewDownloadRequest {
+                            url,
+                            file_name: file_name.clone(),
+                            directory: dir.clone(),
+                            referer: None,
+                            user_agent: None,
+                            cookie_header: None,
+                            cookies: None,
+                            extra_headers: Default::default(),
+                            kind: draft.kind,
+                            segments: if draft.kind == DownloadKind::File {
+                                Some(draft.segments)
+                            } else {
+                                None
+                            },
+                            source_browser: None,
                         },
-                        source_browser: None,
-                    });
+                        self.settings.auto_start,
+                    );
                 }
                 self.snapshot = self.store.snapshot();
                 self.modal = Modal::None;
@@ -836,6 +978,12 @@ impl App {
             Message::SettingsAutoStartToggled(v) => {
                 if let Modal::Settings(d) = &mut self.modal {
                     d.settings.auto_start = v;
+                }
+                Task::none()
+            }
+            Message::SettingsAskBeforeToggled(v) => {
+                if let Modal::Settings(d) = &mut self.modal {
+                    d.settings.ask_before_download = v;
                 }
                 Task::none()
             }
@@ -1047,19 +1195,22 @@ impl App {
                         self.settings = self.store.update_settings(next);
                     }
                     for url in urls {
-                        self.store.add(NewDownloadRequest {
-                            url,
-                            file_name: None,
-                            directory: None,
-                            referer: None,
-                            user_agent: None,
-                            cookie_header: None,
-                            cookies: None,
-                            extra_headers: Default::default(),
-                            kind,
-                            segments: None,
-                            source_browser: None,
-                        });
+                        self.store.add_with_start(
+                            NewDownloadRequest {
+                                url,
+                                file_name: None,
+                                directory: None,
+                                referer: None,
+                                user_agent: None,
+                                cookie_header: None,
+                                cookies: None,
+                                extra_headers: Default::default(),
+                                kind,
+                                segments: None,
+                                source_browser: None,
+                            },
+                            self.settings.auto_start,
+                        );
                     }
                     self.snapshot = self.store.snapshot();
                 }
@@ -1164,6 +1315,7 @@ mod tests {
             wizard_status: None,
             main_window: Some(main_win),
             detail_windows: BTreeMap::new(),
+            confirm_drafts: BTreeMap::new(),
             show_log_map: BTreeMap::new(),
             tray: None,
             clip_rx,
@@ -1353,5 +1505,95 @@ mod tests {
         });
         assert!(notify_existing_instance(&addr));
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn pre_download_confirmation_flow_works() {
+        let (tmp, mut app) = make_test_app();
+        app.store.set_runtime_handle(tokio::runtime::Handle::current());
+        let mut s = app.store.settings();
+        s.ask_before_download = true;
+        s.auto_start = true;
+        app.settings = app.store.update_settings(s);
+
+        // Simulate browser extension sending a download via store.add()
+        let added = app.store.add(NewDownloadRequest {
+            url: "https://example.com/setup.exe".into(),
+            file_name: Some("setup.exe".into()),
+            directory: None,
+            referer: None,
+            user_agent: None,
+            cookie_header: None,
+            cookies: None,
+            extra_headers: Default::default(),
+            kind: DownloadKind::File,
+            segments: None,
+            source_browser: Some("chrome".into()),
+        });
+        // Must stay Queued (waiting for user confirmation!) with 0 bytes received.
+        assert_eq!(added.state, DownloadState::Queued);
+        assert_eq!(added.received_bytes, 0);
+        app.snapshot = app.store.snapshot();
+
+        // Open confirm draft, edit filename, dir, segments, and toggle don't ask again.
+        let win_id = window::Id::unique();
+        app.detail_windows.insert(win_id, added.id);
+        app.ensure_confirm_draft(added.id);
+        let _ = app.update(Message::ConfirmFileNameChanged(added.id, "renamed.exe".into()));
+        let custom_dir = tmp.path().join("custom");
+        let _ = app.update(Message::ConfirmDirChanged(
+            added.id,
+            custom_dir.to_string_lossy().to_string(),
+        ));
+        let _ = app.update(Message::ConfirmSegmentsChanged(added.id, 6));
+        let _ = app.update(Message::ConfirmDontAskToggled(added.id, true));
+
+        // Confirm Start applies edits, persists ask_before_download=false, and starts item.
+        let _ = app.update(Message::ConfirmStart(added.id, win_id));
+        assert!(!app.settings.ask_before_download);
+        let item = app
+            .snapshot
+            .items
+            .iter()
+            .find(|i| i.id == added.id)
+            .unwrap();
+        assert_eq!(item.file_name, "renamed.exe");
+        assert_eq!(item.directory, custom_dir);
+        assert_eq!(item.requested_segments, 6);
+        assert!(matches!(
+            item.state,
+            DownloadState::Queued | DownloadState::Probing | DownloadState::Downloading
+        ));
+
+        // ConfirmLater keeps item queued and closes confirm window.
+        let added2 = app.store.add_with_start(
+            NewDownloadRequest {
+                url: "https://example.com/later.zip".into(),
+                file_name: None,
+                directory: None,
+                referer: None,
+                user_agent: None,
+                cookie_header: None,
+                cookies: None,
+                extra_headers: Default::default(),
+                kind: DownloadKind::File,
+                segments: None,
+                source_browser: Some("chrome".into()),
+            },
+            false,
+        );
+        app.snapshot = app.store.snapshot();
+        let win2 = window::Id::unique();
+        app.detail_windows.insert(win2, added2.id);
+        let _ = app.update(Message::ConfirmLater(added2.id, win2));
+        assert!(!app.detail_windows.contains_key(&win2));
+        assert!(app.snapshot.items.iter().any(|i| i.id == added2.id));
+
+        // ConfirmCancel removes item and closes confirm window.
+        let win3 = window::Id::unique();
+        app.detail_windows.insert(win3, added2.id);
+        let _ = app.update(Message::ConfirmCancel(added2.id, win3));
+        assert!(!app.detail_windows.contains_key(&win3));
+        assert!(!app.snapshot.items.iter().any(|i| i.id == added2.id));
     }
 }
