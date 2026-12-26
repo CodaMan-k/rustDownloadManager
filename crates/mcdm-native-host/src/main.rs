@@ -36,17 +36,18 @@ fn write_message(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 fn app_executable_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let name = if cfg!(windows) {
-        "mcdm-app.exe"
+    let candidates: &[&str] = if cfg!(windows) {
+        &["rustDownloadManager.exe", "mcdm-app.exe"]
     } else {
-        "mcdm-app"
+        &["rustDownloadManager", "mcdm-app"]
     };
-    let candidate = dir.join(name);
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
+    for name in candidates {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
+    None
 }
 
 fn launch_app() -> bool {

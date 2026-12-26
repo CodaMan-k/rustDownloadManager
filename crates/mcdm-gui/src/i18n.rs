@@ -265,7 +265,7 @@ pub const EN: Dict = Dict {
     open_wizard: "Extension Setup Wizard",
     browser_only_sites: "Sites kept in browser (one per line)",
     wizard_title: "Browser Extension Setup",
-    wizard_subtitle: "Connect Chrome, Edge, Brave, Opera, or Firefox to MC Download Manager.",
+    wizard_subtitle: "Connect Chrome, Edge, Brave, Opera, or Firefox to rustDownloadManager.",
     installed: "Installed",
     not_detected: "Not detected",
     connected: "Connected",

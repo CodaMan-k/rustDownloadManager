@@ -343,11 +343,11 @@ impl App {
     fn title(&self, win: window::Id) -> String {
         if let Some(item_id) = self.detail_windows.get(&win) {
             if let Some(item) = self.snapshot.items.iter().find(|i| i.id == *item_id) {
-                return format!("{} - MC Download Manager", item.file_name);
+                return format!("{} - rustDownloadManager", item.file_name);
             }
-            return "Download - MC Download Manager".to_string();
+            return "Download - rustDownloadManager".to_string();
         }
-        "MC Download Manager".to_string()
+        "rustDownloadManager".to_string()
     }
 
     fn theme(&self, _win: window::Id) -> Theme {

@@ -275,8 +275,9 @@ pub fn set_launch_at_login(enabled: bool) -> io::Result<()> {
             let exe = std::env::current_exe()?;
             let value = format!("\"{}\" --background", exe.to_string_lossy());
             let (key, _) = hkcu.create_subkey(run_path)?;
-            key.set_value("MCDownloadManager", &value)?;
+            key.set_value("rustDownloadManager", &value)?;
         } else if let Ok(key) = hkcu.open_subkey_with_flags(run_path, KEY_SET_VALUE) {
+            let _ = key.delete_value("rustDownloadManager");
             let _ = key.delete_value("MCDownloadManager");
         }
     }

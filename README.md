@@ -1,6 +1,6 @@
-# MC Download Manager (Windows / Rust)
+# rustDownloadManager
 
-Windows port of [mstcvk/mc-download-manager](https://github.com/mstcvk/mc-download-manager) built in **pure Rust** using **`iced 0.14`** (`tiny-skia` renderer), with zero WebView2/Node runtime overhead.
+Fast, lightweight Windows download manager written in **pure Rust** using **`iced 0.14`** (`tiny-skia` renderer), inspired by [mstcvk/mc-download-manager](https://github.com/mstcvk/mc-download-manager), with zero WebView2/Node runtime overhead.
 
 ## Highlights
 - **Lightweight & Fast**: Single native process (~**39 MB** RAM idle vs ~239 MB FDM / ~411 MB Tauri+WebView2), **~13.2 MB** release binary.
@@ -25,7 +25,7 @@ Windows port of [mstcvk/mc-download-manager](https://github.com/mstcvk/mc-downlo
 ## Workspace Layout
 - `crates/mcdm-core` — Download engine, HTTP bridge, `yt-dlp` wrapper, settings, clipboard, Windows registry/browser helpers
 - `crates/mcdm-native-host` — Stdio native messaging launcher (`mcdm-native-host.exe`)
-- `crates/mcdm-gui` — Pure Rust `iced 0.14` desktop app (`mcdm-app.exe`)
+- `crates/mcdm-gui` — Pure Rust `iced 0.14` desktop app (`rustDownloadManager.exe`)
 - `extension` — Shared MV3 WebExtension (EN & TR)
 - `assets/icons` — Shared app & tray icons
 
@@ -33,7 +33,7 @@ Windows port of [mstcvk/mc-download-manager](https://github.com/mstcvk/mc-downlo
 ```powershell
 cargo test --workspace
 cargo build --release --workspace
-.\target\release\mcdm-app.exe
+.\target\release\rustDownloadManager.exe
 ```
 
 ## License

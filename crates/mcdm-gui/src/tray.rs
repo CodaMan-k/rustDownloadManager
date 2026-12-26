@@ -45,7 +45,7 @@ pub fn init_tray() -> Option<TrayHandle> {
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("MC Download Manager")
+        .with_tooltip("rustDownloadManager")
         .with_icon(icon)
         .build()
         .ok()?;

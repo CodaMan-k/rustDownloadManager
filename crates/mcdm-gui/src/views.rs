@@ -86,8 +86,8 @@ fn sidebar_view<'a>(app: &'a App, p: Palette, d: &'static Dict) -> Element<'a, M
     let brand = row![
         badge,
         column![
-            text("MC Download").size(14).color(p.text),
-            text("Manager (iced)").size(11).color(p.muted),
+            text("rustDownload").size(14).color(p.text),
+            text("Manager").size(11).color(p.muted),
         ]
         .spacing(1)
     ]
