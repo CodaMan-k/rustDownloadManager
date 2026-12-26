@@ -1,0 +1,12 @@
+[package]
+name = "mcdm-native-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mcdm-native-host"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
