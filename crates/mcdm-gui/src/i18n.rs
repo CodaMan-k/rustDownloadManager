@@ -169,6 +169,7 @@ pub struct Dict {
     pub ignore: &'static str,
     pub stop_watching: &'static str,
     pub dark_mode: &'static str,
+    pub light_mode: &'static str,
 }
 
 pub const EN: Dict = Dict {
@@ -282,6 +283,7 @@ pub const EN: Dict = Dict {
     ignore: "Ignore",
     stop_watching: "Stop watching clipboard",
     dark_mode: "Dark",
+    light_mode: "Light",
 };
 
 pub const TR: Dict = Dict {
@@ -395,6 +397,7 @@ pub const TR: Dict = Dict {
     ignore: "Yoksay",
     stop_watching: "Panoyu izlemeyi durdur",
     dark_mode: "Koyu",
+    light_mode: "Acik",
 };
 
 pub fn dict(lang: Lang) -> &'static Dict {

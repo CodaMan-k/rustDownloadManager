@@ -55,7 +55,11 @@ pub enum Modal {
     AddDownload(AddDraft),
     Settings(SettingsDraft),
     ExtensionWizard,
-    ClipboardPrompt { urls: Vec<String>, prefer_video: bool },
+    ClipboardPrompt {
+        urls: Vec<String>,
+        prefer_video: bool,
+        stop_watching: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +107,7 @@ pub struct App {
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
+    WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
     KeyPressed(Key, Modifiers),
     SelectFilter(FilterKey),
@@ -167,7 +172,8 @@ pub enum Message {
     OpenExtFolder(String),
 
     ClipboardChoose(DownloadKind),
-    ClipboardStopWatching,
+    ClipboardToggleStopWatching(bool),
+    ClipboardIgnore,
 }
 
 fn resolve_extension_dir() -> PathBuf {
@@ -203,7 +209,7 @@ fn detail_window_settings() -> window::Settings {
         min_size: Some(Size::new(460.0, 340.0)),
         position: window::Position::Centered,
         icon: load_window_icon(),
-        exit_on_close_request: true,
+        exit_on_close_request: false,
         ..Default::default()
     }
 }
@@ -356,6 +362,7 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let tick = iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick);
+        let close_req = window::close_requests().map(Message::WindowCloseRequested);
         let closed = window::close_events().map(Message::WindowClosed);
         let keys = keyboard::listen().filter_map(|ev| match ev {
             keyboard::Event::KeyPressed { key, modifiers, .. } => {
@@ -363,7 +370,7 @@ impl App {
             }
             _ => None,
         });
-        Subscription::batch([tick, closed, keys])
+        Subscription::batch([tick, close_req, closed, keys])
     }
 
     fn ensure_main_window(&mut self) -> Task<Message> {
@@ -430,7 +437,11 @@ impl App {
                 while let Ok(urls) = self.clip_rx.try_recv() {
                     if !urls.is_empty() {
                         let prefer_video = urls.iter().all(|u| clipboard::looks_like_video_page(u));
-                        self.modal = Modal::ClipboardPrompt { urls, prefer_video };
+                        self.modal = Modal::ClipboardPrompt {
+                            urls,
+                            prefer_video,
+                            stop_watching: false,
+                        };
                         tasks.push(self.ensure_main_window());
                     }
                 }
@@ -467,6 +478,8 @@ impl App {
                 Task::batch(tasks)
             }
 
+            Message::WindowCloseRequested(win_id) => self.handle_window_close(win_id),
+
             Message::WindowClosed(win_id) => {
                 if self.detail_windows.remove(&win_id).is_some() {
                     return Task::none();
@@ -491,7 +504,11 @@ impl App {
                                         let prefer_video = urls
                                             .iter()
                                             .all(|u| clipboard::looks_like_video_page(u));
-                                        self.modal = Modal::ClipboardPrompt { urls, prefer_video };
+                                        self.modal = Modal::ClipboardPrompt {
+                                            urls,
+                                            prefer_video,
+                                            stop_watching: false,
+                                        };
                                     }
                                 }
                             }
@@ -522,18 +539,22 @@ impl App {
             Message::OpenDetail(id) => self.open_detail_window(id),
             Message::Pause(id) => {
                 self.store.pause(id);
+                self.snapshot = self.store.snapshot();
                 Task::none()
             }
             Message::Resume(id) => {
                 self.store.resume(id);
+                self.snapshot = self.store.snapshot();
                 Task::none()
             }
             Message::Cancel(id) => {
                 self.store.cancel(id);
+                self.snapshot = self.store.snapshot();
                 Task::none()
             }
             Message::Remove(id) => {
                 self.store.remove(id, false);
+                self.snapshot = self.store.snapshot();
                 if let Some((&win_id, _)) = self.detail_windows.iter().find(|(_, i)| **i == id) {
                     self.detail_windows.remove(&win_id);
                     return window::close(win_id);
@@ -550,23 +571,20 @@ impl App {
             }
             Message::PauseAll => {
                 self.store.pause_all();
+                self.snapshot = self.store.snapshot();
                 Task::none()
             }
             Message::ResumeAll => {
                 self.store.resume_all();
+                self.snapshot = self.store.snapshot();
                 Task::none()
             }
             Message::ClearDone => {
                 self.store.clear_completed();
+                self.snapshot = self.store.snapshot();
                 Task::none()
             }
-            Message::CloseWindow(win_id) => {
-                self.detail_windows.remove(&win_id);
-                if self.main_window == Some(win_id) {
-                    self.main_window = None;
-                }
-                window::close(win_id)
-            }
+            Message::CloseWindow(win_id) => self.handle_window_close(win_id),
             Message::ToggleLog(id) => {
                 let entry = self.show_log_map.entry(id).or_insert(false);
                 *entry = !*entry;
@@ -636,7 +654,7 @@ impl App {
                 };
                 let urls: Vec<String> = draft
                     .urls_text
-                    .lines()
+                    .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
                     .map(str::trim)
                     .filter(|l| !l.is_empty())
                     .map(String::from)
@@ -676,6 +694,7 @@ impl App {
                         source_browser: None,
                     });
                 }
+                self.snapshot = self.store.snapshot();
                 self.modal = Modal::None;
                 Task::none()
             }
@@ -841,7 +860,7 @@ impl App {
                     }
                     next.browser_only_sites = d
                         .sites_text
-                        .lines()
+                        .split(|c: char| c == '\n' || c == '\r' || c == ',' || c == ';' || c == ' ')
                         .map(str::trim)
                         .filter(|l| !l.is_empty())
                         .map(String::from)
@@ -946,7 +965,17 @@ impl App {
 
             // Clipboard prompt
             Message::ClipboardChoose(kind) => {
-                if let Modal::ClipboardPrompt { urls, .. } = std::mem::replace(&mut self.modal, Modal::None) {
+                if let Modal::ClipboardPrompt {
+                    urls,
+                    stop_watching,
+                    ..
+                } = std::mem::replace(&mut self.modal, Modal::None)
+                {
+                    if stop_watching {
+                        let mut next = self.settings.clone();
+                        next.watch_clipboard = false;
+                        self.settings = self.store.update_settings(next);
+                    }
                     for url in urls {
                         self.store.add(NewDownloadRequest {
                             url,
@@ -962,16 +991,44 @@ impl App {
                             source_browser: None,
                         });
                     }
+                    self.snapshot = self.store.snapshot();
                 }
                 Task::none()
             }
-            Message::ClipboardStopWatching => {
-                let mut next = self.settings.clone();
-                next.watch_clipboard = false;
-                self.settings = self.store.update_settings(next);
+            Message::ClipboardToggleStopWatching(on) => {
+                if let Modal::ClipboardPrompt { stop_watching, .. } = &mut self.modal {
+                    *stop_watching = on;
+                }
+                Task::none()
+            }
+            Message::ClipboardIgnore => {
+                if let Modal::ClipboardPrompt { stop_watching, .. } =
+                    std::mem::replace(&mut self.modal, Modal::None)
+                {
+                    if stop_watching {
+                        let mut next = self.settings.clone();
+                        next.watch_clipboard = false;
+                        self.settings = self.store.update_settings(next);
+                    }
+                }
                 Task::none()
             }
         }
+    }
+
+    fn handle_window_close(&mut self, win_id: window::Id) -> Task<Message> {
+        if self.detail_windows.remove(&win_id).is_some() {
+            return window::close(win_id);
+        }
+        if self.main_window == Some(win_id) {
+            self.main_window = None;
+            if self.settings.close_to_tray {
+                return window::close(win_id);
+            }
+            self.store.save_now();
+            return iced::exit();
+        }
+        window::close(win_id)
     }
 
     fn open_add_modal(&mut self) {
@@ -999,4 +1056,213 @@ fn main() -> iced::Result {
         .theme(App::theme)
         .subscription(App::subscription)
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcdm_core::models::DownloadState;
+
+    fn make_test_app() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = DownloadStore::new(tmp.path().to_path_buf());
+        let mut settings = store.settings();
+        settings.auto_start = false; // prevent network calls in unit tests
+        settings.show_detail_on_start = false;
+        let settings = store.update_settings(settings);
+        let (_clip_tx, clip_rx) = mpsc::unbounded_channel();
+        let (_store_tx, store_rx) = mpsc::unbounded_channel();
+        let snapshot = store.snapshot();
+        let main_win = window::Id::unique();
+        let app = App {
+            store,
+            bridge: None,
+            bundled_ext_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension"),
+            snapshot,
+            settings,
+            dark: true,
+            filter: FilterKey::All,
+            search: String::new(),
+            selected_id: None,
+            modal: Modal::None,
+            browsers: Vec::new(),
+            wizard_status: None,
+            main_window: Some(main_win),
+            detail_windows: BTreeMap::new(),
+            show_log_map: BTreeMap::new(),
+            tray: None,
+            clip_rx,
+            store_rx,
+        };
+        (tmp, app)
+    }
+
+    #[test]
+    fn window_close_buttons_behave_properly() {
+        let (_tmp, mut app) = make_test_app();
+        let main_id = app.main_window.unwrap();
+        let detail_id = window::Id::unique();
+        let item_id = Uuid::new_v4();
+        app.detail_windows.insert(detail_id, item_id);
+
+        // Closing detail window must ONLY remove detail window, keeping main window alive.
+        let _ = app.update(Message::WindowCloseRequested(detail_id));
+        assert!(app.detail_windows.is_empty());
+        assert_eq!(app.main_window, Some(main_id));
+
+        // Closing main window with close_to_tray=true clears main_window (hides to tray).
+        app.settings.close_to_tray = true;
+        let _ = app.update(Message::WindowCloseRequested(main_id));
+        assert!(app.main_window.is_none());
+
+        // CloseWindow button works identically for detail windows.
+        let detail_id2 = window::Id::unique();
+        app.detail_windows.insert(detail_id2, item_id);
+        let _ = app.update(Message::CloseWindow(detail_id2));
+        assert!(app.detail_windows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn add_pause_resume_cancel_remove_and_bulk_buttons() {
+        let (_tmp, mut app) = make_test_app();
+        app.store.set_runtime_handle(tokio::runtime::Handle::current());
+
+        // Open Add modal & reject invalid URL.
+        let _ = app.update(Message::OpenAddModal);
+        assert!(matches!(app.modal, Modal::AddDownload(_)));
+        let _ = app.update(Message::AddUrlsChanged("not-a-url".into()));
+        let _ = app.update(Message::AddSubmit);
+        assert!(matches!(app.modal, Modal::AddDownload(ref d) if d.error.is_some()));
+
+        // Valid multi-URL batch submission with custom segments & kind toggle.
+        let _ = app.update(Message::AddKindChanged(DownloadKind::File));
+        let _ = app.update(Message::AddSegmentsChanged(12));
+        let _ = app.update(Message::AddUrlsChanged(
+            "https://example.com/a.zip https://example.com/b.exe".into(),
+        ));
+        let _ = app.update(Message::AddSubmit);
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(app.snapshot.items.len(), 2);
+
+        let id_a = app.snapshot.items[0].id;
+        let id_b = app.snapshot.items[1].id;
+
+        // Pause, Resume, PauseAll, Cancel, ClearDone, Remove.
+        let _ = app.update(Message::SelectRow(id_a));
+        assert_eq!(app.selected_id, Some(id_a));
+
+        let _ = app.update(Message::Pause(id_a));
+        assert_eq!(
+            app.snapshot.items.iter().find(|i| i.id == id_a).unwrap().state,
+            DownloadState::Paused
+        );
+
+        let _ = app.update(Message::PauseAll);
+        assert!(app
+            .snapshot
+            .items
+            .iter()
+            .all(|i| i.state == DownloadState::Paused));
+
+        let _ = app.update(Message::Resume(id_a));
+        assert!(matches!(
+            app.snapshot.items.iter().find(|i| i.id == id_a).unwrap().state,
+            DownloadState::Queued | DownloadState::Probing | DownloadState::Downloading
+        ));
+
+        let _ = app.update(Message::Cancel(id_b));
+        assert_eq!(
+            app.snapshot.items.iter().find(|i| i.id == id_b).unwrap().state,
+            DownloadState::Cancelled
+        );
+
+        let _ = app.update(Message::ClearDone);
+        assert_eq!(app.snapshot.items.len(), 1);
+        assert_eq!(app.snapshot.items[0].id, id_a);
+
+        let _ = app.update(Message::Remove(id_a));
+        assert!(app.snapshot.items.is_empty());
+    }
+
+    #[test]
+    fn settings_tabs_toggles_and_save_persist() {
+        let (_tmp, mut app) = make_test_app();
+        let _ = app.update(Message::OpenSettings);
+        assert!(matches!(app.modal, Modal::Settings(_)));
+
+        let _ = app.update(Message::SettingsTabChanged(SettingsTab::General));
+        let _ = app.update(Message::SettingsMaxConcurrentChanged(5));
+        let _ = app.update(Message::SettingsDefaultSegmentsChanged(6));
+        let _ = app.update(Message::SettingsLanguageChanged("tr".into()));
+        let _ = app.update(Message::SettingsCloseToTrayToggled(false));
+        let _ = app.update(Message::SettingsWatchClipboardToggled(false));
+        let _ = app.update(Message::SettingsOrganizeToggled(false));
+        let _ = app.update(Message::SettingsAutoStartToggled(false));
+        let _ = app.update(Message::SettingsDetailOnStartToggled(false));
+        let _ = app.update(Message::SettingsStartMinimizedToggled(false));
+
+        let _ = app.update(Message::SettingsTabChanged(SettingsTab::Video));
+        let _ = app.update(Message::SettingsVideoContainerChanged("mkv".into()));
+        let _ = app.update(Message::SettingsVideoHeightChanged(720));
+        let _ = app.update(Message::SettingsVideoFormatChanged("bv*+ba".into()));
+
+        let _ = app.update(Message::SettingsTabChanged(SettingsTab::Capture));
+        let _ = app.update(Message::SettingsToggleCaptureGroup("image".into(), true));
+        let _ = app.update(Message::SettingsCustomExtChanged("whl, pak".into()));
+
+        let _ = app.update(Message::SettingsTabChanged(SettingsTab::Browser));
+        let _ = app.update(Message::SettingsSitesChanged("wetransfer.com, mega.nz".into()));
+        let _ = app.update(Message::SettingsSave);
+
+        assert!(matches!(app.modal, Modal::None));
+        assert_eq!(app.settings.max_concurrent_downloads, 5);
+        assert_eq!(app.settings.default_segments, 6);
+        assert_eq!(app.settings.language, "tr");
+        assert!(!app.settings.close_to_tray);
+        assert!(!app.settings.watch_clipboard);
+        assert_eq!(app.settings.video_container, "mkv");
+        assert_eq!(app.settings.video_max_height, 720);
+        assert!(app.settings.capture_group_ids.contains("image"));
+        assert_eq!(app.settings.browser_only_sites, vec!["wetransfer.com", "mega.nz"]);
+    }
+
+    #[test]
+    fn filters_search_theme_log_autoclose_wizard_and_clipboard_modal() {
+        let (_tmp, mut app) = make_test_app();
+        let _ = app.update(Message::SelectFilter(FilterKey::Active));
+        assert_eq!(app.filter, FilterKey::Active);
+        let _ = app.update(Message::SelectFilter(FilterKey::Category(FileCategory::Video)));
+        assert_eq!(app.filter, FilterKey::Category(FileCategory::Video));
+        let _ = app.update(Message::SearchChanged("hello".into()));
+        assert_eq!(app.search, "hello");
+        let _ = app.update(Message::ToggleDark);
+        assert!(!app.dark);
+
+        let id = Uuid::new_v4();
+        let _ = app.update(Message::ToggleLog(id));
+        assert_eq!(app.show_log_map.get(&id), Some(&true));
+        let _ = app.update(Message::ToggleLog(id));
+        assert_eq!(app.show_log_map.get(&id), Some(&false));
+
+        let _ = app.update(Message::ToggleAutoClose(true));
+        assert!(app.settings.auto_close_detail);
+
+        // Extension wizard opens & Escape closes it.
+        let _ = app.update(Message::OpenWizard);
+        assert!(matches!(app.modal, Modal::ExtensionWizard));
+        let _ = app.update(Message::KeyPressed(Key::Named(Named::Escape), Modifiers::empty()));
+        assert!(matches!(app.modal, Modal::None));
+
+        // Clipboard modal checkbox only applies on Ignore/Choose.
+        app.modal = Modal::ClipboardPrompt {
+            urls: vec!["https://example.com/file.zip".into()],
+            prefer_video: false,
+            stop_watching: false,
+        };
+        let _ = app.update(Message::ClipboardToggleStopWatching(true));
+        assert!(app.settings.watch_clipboard); // not mutated until confirmed!
+        let _ = app.update(Message::ClipboardIgnore);
+        assert!(matches!(app.modal, Modal::None));
+        assert!(!app.settings.watch_clipboard);
+    }
 }

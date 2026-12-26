@@ -38,9 +38,11 @@ pub fn main_view(app: &App) -> Element<'_, Message> {
         Modal::AddDownload(draft) => overlay(base, add_modal(draft, p, d)),
         Modal::Settings(draft) => overlay(base, settings_modal(draft, p, d)),
         Modal::ExtensionWizard => overlay(base, wizard_modal(app, p, d)),
-        Modal::ClipboardPrompt { urls, prefer_video } => {
-            overlay(base, clipboard_modal(urls, *prefer_video, p, d))
-        }
+        Modal::ClipboardPrompt {
+            urls,
+            prefer_video,
+            stop_watching,
+        } => overlay(base, clipboard_modal(urls, *prefer_video, *stop_watching, p, d)),
     }
 }
 
@@ -175,7 +177,7 @@ fn toolbar_view<'a>(app: &'a App, p: Palette, d: &'static Dict) -> Element<'a, M
 
     let right = row![
         search,
-        button(text(d.dark_mode).size(11.5))
+        button(text(if app.dark { d.light_mode } else { d.dark_mode }).size(11.5))
             .padding(Padding::from([6, 9]))
             .style(ghost_btn_style(p))
             .on_press(Message::ToggleDark),
@@ -842,10 +844,18 @@ fn settings_modal<'a>(draft: &'a SettingsDraft, p: Palette, d: &'static Dict) ->
                 Some(_) => format!("ffmpeg: {}", d.tool_missing),
                 None => "ffmpeg: ...".to_string(),
             };
-            let deno_label = match &draft.tools {
-                Some(t) if t.deno_path.is_some() => format!("deno: {}", d.tool_found),
-                Some(_) => format!("deno: {}", d.tool_missing),
-                None => "deno: ...".to_string(),
+            let js_label = match &draft.tools {
+                Some(t) if t.deno_path.is_some() => format!("JS runtime: deno ({})", d.tool_found),
+                Some(_) => {
+                    if let Some((name, _)) =
+                        mcdm_core::video::locate_js_runtime(&draft.settings.download_directory)
+                    {
+                        format!("JS runtime: {name} ({})", d.tool_found)
+                    } else {
+                        format!("JS runtime: {}", d.tool_missing)
+                    }
+                }
+                None => "JS runtime: ...".to_string(),
             };
 
             let containers = vec![
@@ -875,7 +885,7 @@ fn settings_modal<'a>(draft: &'a SettingsDraft, p: Palette, d: &'static Dict) ->
                         .align_y(Alignment::Center),
                         row![
                             text(ff_label).size(12).color(p.muted),
-                            text(deno_label).size(12).color(p.muted),
+                            text(js_label).size(12).color(p.muted),
                         ]
                         .spacing(16),
                         if let Some(m) = &draft.tool_message {
@@ -965,7 +975,7 @@ fn settings_modal<'a>(draft: &'a SettingsDraft, p: Palette, d: &'static Dict) ->
             ]
             .align_y(Alignment::End),
             text(d.browser_only_sites).size(11.5).color(p.muted),
-            text_input("wetransfer.com", &draft.sites_text)
+            text_input("wetransfer.com, example.org", &draft.sites_text)
                 .on_input(Message::SettingsSitesChanged)
                 .padding(8),
         ]
@@ -1117,6 +1127,7 @@ fn wizard_modal<'a>(app: &'a App, p: Palette, d: &'static Dict) -> Element<'a, M
 fn clipboard_modal<'a>(
     urls: &'a [String],
     prefer_video: bool,
+    stop_watching: bool,
     p: Palette,
     d: &'static Dict,
 ) -> Element<'a, Message> {
@@ -1140,15 +1151,9 @@ fn clipboard_modal<'a>(
             .padding(10)
             .width(Length::Fill)
             .style(move |_| card_style(p)),
-        checkbox(false)
+        checkbox(stop_watching)
             .label(d.stop_watching)
-            .on_toggle(|on| {
-                if on {
-                    Message::ClipboardStopWatching
-                } else {
-                    Message::CloseModal
-                }
-            })
+            .on_toggle(Message::ClipboardToggleStopWatching)
             .size(14)
             .text_size(11.5),
         row![
@@ -1156,7 +1161,7 @@ fn clipboard_modal<'a>(
             button(text(d.ignore).size(12))
                 .style(ghost_btn_style(p))
                 .padding(Padding::from([6, 12]))
-                .on_press(Message::CloseModal),
+                .on_press(Message::ClipboardIgnore),
             if prefer_video {
                 button(text(d.download_as_file).size(12))
                     .style(ghost_btn_style(p))

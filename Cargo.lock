@@ -1962,6 +1962,7 @@ dependencies = [
  "image",
  "mcdm-core",
  "rfd",
+ "tempfile",
  "tokio",
  "tray-icon",
  "uuid",
