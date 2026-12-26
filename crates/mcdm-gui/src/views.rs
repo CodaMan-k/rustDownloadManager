@@ -695,10 +695,23 @@ fn confirm_download_view<'a>(
     let file_name = draft
         .map(|dr| dr.file_name.as_str())
         .unwrap_or(item.file_name.as_str());
-    let fallback_dir = item.directory.to_string_lossy().to_string();
+    let fallback_dir = if item.directory.as_os_str().is_empty() {
+        app.settings.download_directory.to_string_lossy().to_string()
+    } else {
+        item.directory.to_string_lossy().to_string()
+    };
     let dir_val = draft
         .map(|dr| dr.directory.as_str())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or(fallback_dir.as_str());
+    let final_dir_preview = if app.settings.organize_by_category {
+        std::path::Path::new(dir_val)
+            .join(item.category.folder_name())
+            .to_string_lossy()
+            .to_string()
+    } else {
+        dir_val.to_string()
+    };
     let segments = draft
         .map(|dr| dr.segments)
         .unwrap_or(if item.requested_segments > 0 {
@@ -759,19 +772,26 @@ fn confirm_download_view<'a>(
             .push(text(truncate(&item.file_name, 64)).size(12.5).color(p.text));
     }
 
-    form = form.push(text(d.save_to).size(11.5).color(p.muted)).push(
-        row![
-            text_input("", dir_val)
-                .on_input(move |s| Message::ConfirmDirChanged(id, s))
-                .padding(8)
-                .width(Length::Fill),
-            button(text(d.browse).size(12))
-                .style(ghost_btn_style(p))
-                .padding(Padding::from([7, 12]))
-                .on_press(Message::ConfirmBrowseDir(id)),
-        ]
-        .spacing(8),
-    );
+    form = form
+        .push(text(d.save_to).size(11.5).color(p.muted))
+        .push(
+            row![
+                text_input("", dir_val)
+                    .on_input(move |s| Message::ConfirmDirChanged(id, s))
+                    .padding(8)
+                    .width(Length::Fill),
+                button(text(d.use_default).size(12))
+                    .style(ghost_btn_style(p))
+                    .padding(Padding::from([7, 10]))
+                    .on_press(Message::ConfirmUseDefaultDir(id)),
+                button(text(d.browse).size(12))
+                    .style(ghost_btn_style(p))
+                    .padding(Padding::from([7, 12]))
+                    .on_press(Message::ConfirmBrowseDir(id)),
+            ]
+            .spacing(6),
+        )
+        .push(text(format!("-> {final_dir_preview}")).size(10.5).color(p.muted));
 
     if item.kind == DownloadKind::File {
         form = form.push(

@@ -175,6 +175,7 @@ pub struct Dict {
     pub start_download: &'static str,
     pub download_later: &'static str,
     pub dont_ask_again: &'static str,
+    pub use_default: &'static str,
 }
 
 pub const EN: Dict = Dict {
@@ -294,6 +295,7 @@ pub const EN: Dict = Dict {
     start_download: "Start Download",
     download_later: "Download Later",
     dont_ask_again: "Don't ask before downloading",
+    use_default: "Default",
 };
 
 pub const TR: Dict = Dict {
@@ -413,6 +415,7 @@ pub const TR: Dict = Dict {
     start_download: "Indirmeyi Baslat",
     download_later: "Sonra Indir",
     dont_ask_again: "Indirmeden once tekrar sorma",
+    use_default: "Varsayilan",
 };
 
 pub fn dict(lang: Lang) -> &'static Dict {

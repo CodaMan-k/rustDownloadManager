@@ -198,6 +198,7 @@ pub enum Message {
     ConfirmFileNameChanged(Uuid, String),
     ConfirmDirChanged(Uuid, String),
     ConfirmBrowseDir(Uuid),
+    ConfirmUseDefaultDir(Uuid),
     ConfirmSegmentsChanged(Uuid, u8),
     ConfirmDontAskToggled(Uuid, bool),
     ConfirmStart(Uuid, window::Id),
@@ -474,11 +475,16 @@ impl App {
             } else {
                 self.settings.default_segments
             };
+            let dir = if item.directory.as_os_str().is_empty() {
+                self.settings.download_directory.clone()
+            } else {
+                item.directory.clone()
+            };
             self.confirm_drafts.insert(
                 item_id,
                 ConfirmDraft {
                     file_name: item.file_name.clone(),
-                    directory: item.directory.to_string_lossy().to_string(),
+                    directory: dir.to_string_lossy().to_string(),
                     segments: seg,
                     dont_ask_again: false,
                 },
@@ -736,13 +742,26 @@ impl App {
             }
             Message::ConfirmBrowseDir(id) => {
                 self.ensure_confirm_draft(id);
+                let fallback = self.settings.download_directory.clone();
                 if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    let start_dir = if draft.directory.trim().is_empty() {
+                        fallback
+                    } else {
+                        PathBuf::from(&draft.directory)
+                    };
                     if let Some(dir) = rfd::FileDialog::new()
-                        .set_directory(&draft.directory)
+                        .set_directory(&start_dir)
                         .pick_folder()
                     {
                         draft.directory = dir.to_string_lossy().to_string();
                     }
+                }
+                Task::none()
+            }
+            Message::ConfirmUseDefaultDir(id) => {
+                self.ensure_confirm_draft(id);
+                if let Some(draft) = self.confirm_drafts.get_mut(&id) {
+                    draft.directory = self.settings.download_directory.to_string_lossy().to_string();
                 }
                 Task::none()
             }
@@ -1096,6 +1115,15 @@ impl App {
                                 .block_on(start_server(self.store.clone(), saved.server_port))
                                 .ok()
                         });
+                    }
+                    if prev.download_directory != saved.download_directory {
+                        let new_dir = saved.download_directory.to_string_lossy().to_string();
+                        let old_dir = prev.download_directory.to_string_lossy().to_string();
+                        for draft in self.confirm_drafts.values_mut() {
+                            if draft.directory.trim().is_empty() || draft.directory == old_dir {
+                                draft.directory = new_dir.clone();
+                            }
+                        }
                     }
                     self.settings = saved;
                     self.snapshot = self.store.snapshot();
@@ -1541,6 +1569,17 @@ mod tests {
         app.ensure_confirm_draft(added.id);
         let _ = app.update(Message::ConfirmFileNameChanged(added.id, "renamed.exe".into()));
         let custom_dir = tmp.path().join("custom");
+        let _ = app.update(Message::ConfirmDirChanged(
+            added.id,
+            custom_dir.to_string_lossy().to_string(),
+        ));
+        // ConfirmUseDefaultDir resets back to default download directory.
+        let _ = app.update(Message::ConfirmUseDefaultDir(added.id));
+        assert_eq!(
+            app.confirm_drafts.get(&added.id).unwrap().directory,
+            app.settings.download_directory.to_string_lossy().to_string()
+        );
+        // Set custom dir again to verify ConfirmStart applies edits.
         let _ = app.update(Message::ConfirmDirChanged(
             added.id,
             custom_dir.to_string_lossy().to_string(),
