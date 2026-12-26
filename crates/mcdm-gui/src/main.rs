@@ -28,8 +28,8 @@ use mcdm_core::store::{DownloadStore, StoreEvent};
 use mcdm_core::video::{get_ytdlp_version, locate_deno, locate_ffmpeg, locate_ytdlp, update_ytdlp};
 use mcdm_core::windows_integration::{
     browsers_status, open_extensions_page, open_file_default, open_folder_in_explorer,
-    prepare_extension_files, register_native_host, reveal_file_in_explorer, set_launch_at_login,
-    BrowserKind,
+    open_url_in_browser, prepare_extension_files, register_native_host, reveal_file_in_explorer,
+    set_launch_at_login, BrowserKind,
 };
 use tokio::sync::mpsc;
 use tray::{init_tray, TrayAction, TrayHandle};
@@ -79,6 +79,7 @@ pub struct SettingsDraft {
     pub tab: SettingsTab,
     pub settings: AppSettings,
     pub sites_text: String,
+    pub new_site_input: String,
     pub port_text: String,
     pub tools: Option<ToolsStatus>,
     pub updating_ytdlp: bool,
@@ -204,6 +205,8 @@ pub enum Message {
     ConfirmStart(Uuid, window::Id),
     ConfirmLater(Uuid, window::Id),
     ConfirmCancel(Uuid, window::Id),
+    HandOffToBrowser(Uuid, window::Id),
+    ExcludeSiteAndHandOff(Uuid, window::Id),
 
     // Modals
     OpenAddModal,
@@ -239,6 +242,9 @@ pub enum Message {
     SettingsCustomExtChanged(String),
     SettingsPortChanged(String),
     SettingsSitesChanged(String),
+    SettingsNewSiteChanged(String),
+    SettingsAddSite,
+    SettingsRemoveSite(String),
     SettingsSave,
     ToolsLoaded(ToolsStatus),
     UpdateYtDlp,
@@ -824,6 +830,12 @@ impl App {
                 self.detail_windows.remove(&win_id);
                 window::close(win_id)
             }
+            Message::HandOffToBrowser(id, win_id) => {
+                self.hand_off_item(id, win_id, false, !cfg!(test))
+            }
+            Message::ExcludeSiteAndHandOff(id, win_id) => {
+                self.hand_off_item(id, win_id, true, !cfg!(test))
+            }
 
             // Add Download modal
             Message::OpenAddModal => {
@@ -940,6 +952,7 @@ impl App {
                     tab: SettingsTab::General,
                     settings: s,
                     sites_text,
+                    new_site_input: String::new(),
                     port_text,
                     tools: None,
                     updating_ytdlp: false,
@@ -1088,6 +1101,30 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SettingsNewSiteChanged(s) => {
+                if let Modal::Settings(d) = &mut self.modal {
+                    d.new_site_input = s;
+                }
+                Task::none()
+            }
+            Message::SettingsAddSite => {
+                if let Modal::Settings(d) = &mut self.modal {
+                    let raw = d.new_site_input.trim().to_string();
+                    if mcdm_core::settings::site_key(&raw).is_some() {
+                        d.settings.set_browser_only(&raw, true);
+                        d.sites_text = d.settings.browser_only_sites.join("\n");
+                        d.new_site_input.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingsRemoveSite(host) => {
+                if let Modal::Settings(d) = &mut self.modal {
+                    d.settings.set_browser_only(&host, false);
+                    d.sites_text = d.settings.browser_only_sites.join("\n");
+                }
+                Task::none()
+            }
             Message::SettingsSave => {
                 if let Modal::Settings(d) = self.modal.clone() {
                     let prev = self.settings.clone();
@@ -1095,13 +1132,22 @@ impl App {
                     if let Ok(port) = d.port_text.trim().parse::<u16>() {
                         next.server_port = port;
                     }
-                    next.browser_only_sites = d
+                    let pending_site = d.new_site_input.trim();
+                    if !pending_site.is_empty() {
+                        next.set_browser_only(pending_site, true);
+                    }
+                    let from_text: Vec<String> = d
                         .sites_text
                         .split(|c: char| c == '\n' || c == '\r' || c == ',' || c == ';' || c == ' ')
                         .map(str::trim)
                         .filter(|l| !l.is_empty())
                         .map(String::from)
                         .collect();
+                    if !from_text.is_empty() && next.browser_only_sites != from_text {
+                        for s in from_text {
+                            next.set_browser_only(&s, true);
+                        }
+                    }
                     let saved = self.store.update_settings(next);
                     if prev.launch_at_login != saved.launch_at_login {
                         let _ = set_launch_at_login(saved.launch_at_login);
@@ -1263,6 +1309,36 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    fn hand_off_item(
+        &mut self,
+        id: Uuid,
+        win_id: window::Id,
+        exclude_permanently: bool,
+        launch_browser: bool,
+    ) -> Task<Message> {
+        let url = self
+            .snapshot
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.url.clone());
+        if let Some(url) = url {
+            self.store.bypass_host_temporarily(&url, 10);
+            if exclude_permanently {
+                self.store.set_browser_only_site(&url, true);
+                self.settings = self.store.settings();
+            }
+            if launch_browser {
+                let _ = open_url_in_browser(&url);
+            }
+        }
+        self.confirm_drafts.remove(&id);
+        self.store.remove(id, false);
+        self.snapshot = self.store.snapshot();
+        self.detail_windows.remove(&win_id);
+        window::close(win_id)
     }
 
     fn handle_window_close(&mut self, win_id: window::Id) -> Task<Message> {
@@ -1478,7 +1554,7 @@ mod tests {
         assert_eq!(app.settings.video_container, "mkv");
         assert_eq!(app.settings.video_max_height, 720);
         assert!(app.settings.capture_group_ids.contains("image"));
-        assert_eq!(app.settings.browser_only_sites, vec!["wetransfer.com", "mega.nz"]);
+        assert_eq!(app.settings.browser_only_sites, vec!["mega.nz", "wetransfer.com"]);
     }
 
     #[test]
@@ -1634,5 +1710,72 @@ mod tests {
         let _ = app.update(Message::ConfirmCancel(added2.id, win3));
         assert!(!app.detail_windows.contains_key(&win3));
         assert!(!app.snapshot.items.iter().any(|i| i.id == added2.id));
+    }
+
+    #[test]
+    fn site_exclusion_and_browser_handoff_work() {
+        let (_tmp, mut app) = make_test_app();
+
+        // 1. Add and remove excluded sites from Settings -> Browser tab.
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::SettingsNewSiteChanged("https://www.ProtectedSite.com/dl".into()));
+        let _ = app.update(Message::SettingsAddSite);
+        let _ = app.update(Message::SettingsSave);
+        assert_eq!(app.settings.browser_only_sites, vec!["protectedsite.com"]);
+
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::SettingsRemoveSite("protectedsite.com".into()));
+        let _ = app.update(Message::SettingsSave);
+        assert!(app.settings.browser_only_sites.is_empty());
+
+        // 2. Temporary browser hand-off bypasses host without permanently excluding it.
+        let item1 = app.store.add_with_start(
+            NewDownloadRequest {
+                url: "https://tempblock.example/file.zip".into(),
+                file_name: None,
+                directory: None,
+                referer: None,
+                user_agent: None,
+                cookie_header: None,
+                cookies: None,
+                extra_headers: Default::default(),
+                kind: DownloadKind::File,
+                segments: None,
+                source_browser: Some("chrome".into()),
+            },
+            false,
+        );
+        app.snapshot = app.store.snapshot();
+        let w1 = window::Id::unique();
+        app.detail_windows.insert(w1, item1.id);
+        let _ = app.update(Message::HandOffToBrowser(item1.id, w1));
+        assert!(app.store.bypass_hosts().contains(&"tempblock.example".to_string()));
+        assert!(!app.settings.browser_only_sites.contains(&"tempblock.example".to_string()));
+        assert!(!app.snapshot.items.iter().any(|i| i.id == item1.id));
+
+        // 3. Permanent "Don't Use on This Site" adds to browser_only_sites + bypasses + removes item.
+        let item2 = app.store.add_with_start(
+            NewDownloadRequest {
+                url: "https://www.strictcdn.org/setup.exe".into(),
+                file_name: None,
+                directory: None,
+                referer: None,
+                user_agent: None,
+                cookie_header: None,
+                cookies: None,
+                extra_headers: Default::default(),
+                kind: DownloadKind::File,
+                segments: None,
+                source_browser: Some("chrome".into()),
+            },
+            false,
+        );
+        app.snapshot = app.store.snapshot();
+        let w2 = window::Id::unique();
+        app.detail_windows.insert(w2, item2.id);
+        let _ = app.update(Message::ExcludeSiteAndHandOff(item2.id, w2));
+        assert!(app.settings.browser_only_sites.contains(&"strictcdn.org".to_string()));
+        assert!(app.store.bypass_hosts().contains(&"strictcdn.org".to_string()));
+        assert!(!app.snapshot.items.iter().any(|i| i.id == item2.id));
     }
 }

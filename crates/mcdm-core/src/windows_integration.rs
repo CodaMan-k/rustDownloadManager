@@ -381,6 +381,28 @@ pub fn open_file_default(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Safely open an HTTP(S) URL in the user's default browser without shell escaping issues.
+pub fn open_url_in_browser(url: &str) -> io::Result<()> {
+    if !crate::models::is_valid_http_url(url) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Only http/https URLs can be opened in browser",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Ok(())
+    }
+}
+
 pub fn browsers_status(
     connections: &std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
     versions: &std::collections::HashMap<String, String>,

@@ -176,6 +176,12 @@ pub struct Dict {
     pub download_later: &'static str,
     pub dont_ask_again: &'static str,
     pub use_default: &'static str,
+    pub download_in_browser: &'static str,
+    pub dont_use_on_site: &'static str,
+    pub add_site: &'static str,
+    pub remove_site: &'static str,
+    pub no_excluded_sites: &'static str,
+    pub excluded_site_hint: &'static str,
 }
 
 pub const EN: Dict = Dict {
@@ -296,6 +302,12 @@ pub const EN: Dict = Dict {
     download_later: "Download Later",
     dont_ask_again: "Don't ask before downloading",
     use_default: "Default",
+    download_in_browser: "Download in Browser",
+    dont_use_on_site: "Don't Use on This Site",
+    add_site: "Add Site",
+    remove_site: "Remove",
+    no_excluded_sites: "No excluded sites yet.",
+    excluded_site_hint: "Downloads from these sites will stay in your browser (also toggleable from the extension popup).",
 };
 
 pub const TR: Dict = Dict {
@@ -416,6 +428,12 @@ pub const TR: Dict = Dict {
     download_later: "Sonra Indir",
     dont_ask_again: "Indirmeden once tekrar sorma",
     use_default: "Varsayilan",
+    download_in_browser: "Tarayicida Indir",
+    dont_use_on_site: "Bu Sitede Kullanma",
+    add_site: "Site Ekle",
+    remove_site: "Kaldir",
+    no_excluded_sites: "Haric tutulan site yok.",
+    excluded_site_hint: "Bu sitelerdeki indirmeler tarayicida kalir (eklenti acilir penceresinden de acip kapatabilirsiniz).",
 };
 
 pub fn dict(lang: Lang) -> &'static Dict {

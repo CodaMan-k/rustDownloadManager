@@ -623,6 +623,18 @@ pub fn detail_view<'a>(app: &'a App, win: iced::window::Id, item_id: uuid::Uuid)
     }
     if can_resume {
         btns = btns.push(
+            button(text(d.download_in_browser).size(11.5))
+                .style(ghost_btn_style(p))
+                .padding(Padding::from([6, 10]))
+                .on_press(Message::HandOffToBrowser(item.id, win)),
+        );
+        btns = btns.push(
+            button(text(d.dont_use_on_site).size(11.5))
+                .style(danger_btn_style(p))
+                .padding(Padding::from([6, 10]))
+                .on_press(Message::ExcludeSiteAndHandOff(item.id, win)),
+        );
+        btns = btns.push(
             button(text(d.resume).size(12))
                 .style(primary_btn_style(p))
                 .padding(Padding::from([6, 12]))
@@ -807,12 +819,32 @@ fn confirm_download_view<'a>(
         );
     }
 
+    let site_host = mcdm_core::settings::site_key(&item.url).unwrap_or_default();
+    let exclude_label = if site_host.is_empty() {
+        d.dont_use_on_site.to_string()
+    } else {
+        format!("{} ({site_host})", d.dont_use_on_site)
+    };
+
     form = form.push(space().height(Length::Fill)).push(
-        checkbox(dont_ask)
-            .label(d.dont_ask_again)
-            .on_toggle(move |on| Message::ConfirmDontAskToggled(id, on))
-            .size(15)
-            .text_size(11.5),
+        row![
+            checkbox(dont_ask)
+                .label(d.dont_ask_again)
+                .on_toggle(move |on| Message::ConfirmDontAskToggled(id, on))
+                .size(15)
+                .text_size(11.5),
+            space().width(Length::Fill),
+            button(text(d.download_in_browser).size(11))
+                .style(ghost_btn_style(p))
+                .padding(Padding::from([4, 9]))
+                .on_press(Message::HandOffToBrowser(id, win)),
+            button(text(exclude_label).size(11))
+                .style(danger_btn_style(p))
+                .padding(Padding::from([4, 9]))
+                .on_press(Message::ExcludeSiteAndHandOff(id, win)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     );
 
     let footer = row![
@@ -1125,30 +1157,66 @@ fn settings_modal<'a>(draft: &'a SettingsDraft, p: Palette, d: &'static Dict) ->
                 )
                 .into()
         }
-        SettingsTab::Browser => column![
-            row![
-                column![
-                    text(d.server_port).size(11.5).color(p.muted),
-                    text_input("48213", &draft.port_text)
-                        .on_input(Message::SettingsPortChanged)
-                        .padding(7)
-                        .width(160),
+        SettingsTab::Browser => {
+            let mut site_rows = Column::new().spacing(5);
+            if draft.settings.browser_only_sites.is_empty() {
+                site_rows = site_rows.push(text(d.no_excluded_sites).size(11.5).color(p.muted));
+            } else {
+                for host in &draft.settings.browser_only_sites {
+                    let h_owned = host.clone();
+                    site_rows = site_rows.push(
+                        container(
+                            row![
+                                text(host).size(12).color(p.text).width(Length::Fill),
+                                button(text(d.remove_site).size(11))
+                                    .style(danger_btn_style(p))
+                                    .padding(Padding::from([3, 9]))
+                                    .on_press(Message::SettingsRemoveSite(h_owned)),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(Padding::from([5, 10]))
+                        .width(Length::Fill)
+                        .style(move |_| card_style(p)),
+                    );
+                }
+            }
+            column![
+                row![
+                    column![
+                        text(d.server_port).size(11.5).color(p.muted),
+                        text_input("48213", &draft.port_text)
+                            .on_input(Message::SettingsPortChanged)
+                            .padding(7)
+                            .width(160),
+                    ]
+                    .spacing(4),
+                    space().width(Length::Fill),
+                    button(text(d.open_wizard).size(12))
+                        .style(primary_btn_style(p))
+                        .padding(Padding::from([8, 14]))
+                        .on_press(Message::OpenWizard),
                 ]
-                .spacing(4),
-                space().width(Length::Fill),
-                button(text(d.open_wizard).size(12))
-                    .style(primary_btn_style(p))
-                    .padding(Padding::from([8, 14]))
-                    .on_press(Message::OpenWizard),
+                .align_y(Alignment::End),
+                text(d.browser_only_sites).size(11.5).color(p.text),
+                text(d.excluded_site_hint).size(10.5).color(p.muted),
+                row![
+                    text_input("wetransfer.com", &draft.new_site_input)
+                        .on_input(Message::SettingsNewSiteChanged)
+                        .on_submit(Message::SettingsAddSite)
+                        .padding(7)
+                        .width(Length::Fill),
+                    button(text(format!("+ {}", d.add_site)).size(12))
+                        .style(primary_btn_style(p))
+                        .padding(Padding::from([7, 12]))
+                        .on_press(Message::SettingsAddSite),
+                ]
+                .spacing(8),
+                scrollable(site_rows).height(120),
             ]
-            .align_y(Alignment::End),
-            text(d.browser_only_sites).size(11.5).color(p.muted),
-            text_input("wetransfer.com, example.org", &draft.sites_text)
-                .on_input(Message::SettingsSitesChanged)
-                .padding(8),
-        ]
-        .spacing(12)
-        .into(),
+            .spacing(8)
+            .into()
+        }
     };
 
     let card = column![

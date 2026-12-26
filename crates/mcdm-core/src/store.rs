@@ -217,6 +217,15 @@ impl DownloadStore {
         sites
     }
 
+    /// Temporarily bypass a host so the browser extension leaves downloads from it to the browser.
+    pub fn bypass_host_temporarily(&self, url_or_host: &str, minutes: i64) {
+        let Some(key) = crate::settings::site_key(url_or_host) else {
+            return;
+        };
+        let until = Utc::now() + chrono::Duration::minutes(minutes.max(1));
+        self.inner.write().unwrap().bypass_hosts.insert(key, until);
+    }
+
     pub fn bypass_hosts(&self) -> Vec<String> {
         let now = Utc::now();
         let st = self.inner.read().unwrap();
